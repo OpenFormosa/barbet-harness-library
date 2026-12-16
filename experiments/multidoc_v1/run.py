@@ -21,8 +21,14 @@ from barbet_inference import doc_qa as Q  # noqa: E402
 ABSTAIN = re.compile(r'沒有提到|未提到|沒有寫|沒有記載|未記載|沒有相關|找不到|無法(從|在)?文件|文件(中|裡)?(並)?沒有|沒有說明|未說明|不清楚')
 
 
+_CN = {'零': '0', '一': '1', '二': '2', '兩': '2', '三': '3', '四': '4', '五': '5', '六': '6', '七': '7', '八': '8', '九': '9'}
+
+
 def norm(s):
-    return unicodedata.normalize('NFKC', s).replace(',', '').replace(' ', '')
+    s = unicodedata.normalize('NFKC', s).replace(',', '').replace(' ', '')
+    # a lone Chinese numeral for a small count (每兩年, 三個月) is read as the digit; longer numerals are left alone
+    return re.sub(r'(?<![一二三四五六七八九十百千萬兩零])([一二兩三四五六七八九])(?=[年個天次張位人週月日點秒倍])',
+                  lambda m: _CN[m.group(1)], s)
 
 
 def score(q, answer, docs):
