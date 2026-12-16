@@ -201,17 +201,37 @@ def strip_answer(text):
 
 def barbet_generate(folder, device='cuda:0', max_new_tokens=160):
     """Greedy completion with a local Barbet checkpoint loaded by its own load_barbet.py (keeps FP32 Mamba
-    parameters). Needs CUDA and the Mamba scan kernel for inputs over 8,192 tokens."""
+    parameters). Needs CUDA and the Mamba scan kernel for inputs over 8,192 tokens.
+    generate(prompt, stop=(), max_new_tokens=None) -> text; generation ends at </s>, at max_new_tokens, or right
+    after the first stop string (the stop string is kept)."""
     import importlib.util
     import pathlib
+    import torch
     folder = pathlib.Path(folder)
     spec = importlib.util.spec_from_file_location('load_barbet', folder / 'load_barbet.py')
     lb = importlib.util.module_from_spec(spec); spec.loader.exec_module(lb)
     model, tok = lb.load_barbet(folder, device=device)
+    eos = model.config.eos_token_id
+    dev = model.model.embed_tokens.weight.device
 
-    def generate(prompt):
-        ids = tok.encode(prompt, add_special_tokens=False).ids
-        out = lb.generate_tokens(model, ids, max_new_tokens=max_new_tokens)
-        return tok.decode(out, skip_special_tokens=False)
+    @torch.inference_mode()
+    def generate(prompt, stop=(), max_new_tokens=max_new_tokens):
+        from torch.nn.attention import SDPBackend, sdpa_kernel
+        ids = torch.tensor([tok.encode(prompt, add_special_tokens=False).ids], device=dev)
+        cache, out, text = None, [], ''
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            for _ in range(max_new_tokens):
+                o = model.model(input_ids=ids, past_key_values=cache, use_cache=True, return_dict=True)
+                t = int(model.lm_head(o.last_hidden_state[:, -1, :])[0].float().argmax())
+                cache = o.past_key_values
+                if t == eos:
+                    break
+                out.append(t)
+                text = tok.decode(out, skip_special_tokens=False)
+                if any(s in text for s in stop):
+                    cut = min(text.index(s) + len(s) for s in stop if s in text)
+                    return text[:cut]
+                ids = torch.tensor([[t]], device=dev)
+        return text
     generate.tokenizer = tok
     return generate
